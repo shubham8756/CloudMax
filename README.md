@@ -14,7 +14,34 @@ For the Docker-based full stack:
 
 You do not need Node.js or Python to run the full stack in containers. For local development, use Node.js 18+ for the frontend and Python 3.12+ for the backend. Model-backed features also require credentials for the provider you configure.
 
-## Quick start: full application
+## Automated Setup (Recommended)
+
+Use the interactive setup assistant to check prerequisites, create `.env` files (with an optional auto-generated `JWT_SECRET_KEY`), check ports, and launch your chosen workflow. **If any required software is missing, the script shows the exact install command and asks for your explicit permission (`[y/N]`) before installing anything.**
+
+```bash
+# macOS / Linux / WSL
+./setup.sh
+# or via Make / npm:
+make setup
+```
+
+```powershell
+# Windows (PowerShell)
+.\setup.ps1
+```
+
+Useful options:
+
+```bash
+# Preview what is installed or missing without making any changes
+./setup.sh --check
+
+# Jump straight into a specific workflow: full | frontend | backend | preview
+./setup.sh --mode full
+./setup.sh --mode preview   # Node.js only, no Docker required
+```
+
+## Quick start: full application (Manual)
 
 Run these commands from the repository root. On first use, create local configuration files from the examples:
 

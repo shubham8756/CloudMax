@@ -7,6 +7,7 @@
     "core/frontend"
   ],
   "scripts": {
+    "setup": "bash ./setup.sh",
     "dev": "npm run dev --workspace=core/frontend",
     "build": "npm run build --workspace=core/frontend",
     "test": "npm run test --workspace=core/frontend",

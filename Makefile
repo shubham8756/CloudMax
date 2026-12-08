@@ -18,14 +18,21 @@ PLATFORM ?= linux/$(shell uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/; s/a
 # Multiplatform build support (AMD64 + ARM64)
 MULTIPLATFORM := linux/amd64,linux/arm64
 
-.PHONY: help full-stack full-stack-mtls frontend-development-stack backend-development-stack docker-build-push docker-build-multiplatform
+.PHONY: help setup full-stack full-stack-mtls frontend-development-stack backend-development-stack docker-build-push docker-build-multiplatform
+
+# Automated interactive setup (asks permission before installing any missing software)
+setup:
+	@bash ./setup.sh
 
 # Default target
 help:
 	@echo "SRE Ops AI - Docker Stack Management"
 	@echo ""
+	@echo "Automated Setup (Recommended):"
+	@echo "  make setup                            - Interactive setup assistant (checks tools, asks permission before installing, creates .env files)"
+	@echo ""
 	@echo "Requirements for local stacks: Docker Engine, Docker Compose v2, and GNU Make"
-	@echo "First-time setup from the repository root:"
+	@echo "First-time manual setup from the repository root:"
 	@echo "  cp core/backend/.env.example core/backend/.env"
 	@echo "  cp agents/code-triage/.env.example agents/code-triage/.env (full stack)"
 	@echo "  Keep populated .env files private; configure credentials only for integrations you use."
