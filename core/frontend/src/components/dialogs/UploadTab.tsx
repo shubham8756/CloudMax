@@ -3,7 +3,14 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { DialogFooter } from '../ui/dialog';
 import { Upload, AlertCircle, CheckCircle, Loader2, X } from 'lucide-react';
-import { useUploadRunbook, formatFileSize } from '../../hooks/useRunbooks';
+import {
+  useUploadRunbook,
+  useCheckDuplicateRunbook,
+  useMergeRunbookDraft,
+  formatFileSize,
+} from '../../hooks/useRunbooks';
+import { SimilarRunbookMatch } from '../../types/runbooks';
+import { DuplicateRunbookDialog } from './DuplicateRunbookDialog';
 import { toast } from 'sonner';
 
 interface UploadTabProps {
@@ -21,8 +28,13 @@ export function UploadTab({ onClose }: UploadTabProps) {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadStep, setUploadStep] = useState<UploadStep>('select');
   const [uploadSuccessCount, setUploadSuccessCount] = useState(0);
+  const [duplicateMatches, setDuplicateMatches] = useState<SimilarRunbookMatch[]>([]);
+  const [pendingUploadDraft, setPendingUploadDraft] = useState<{ title: string; content: string } | null>(null);
+  const [isDuplicateDialogOpen, setIsDuplicateDialogOpen] = useState(false);
 
   const uploadRunbookMutation = useUploadRunbook();
+  const checkDuplicateMutation = useCheckDuplicateRunbook();
+  const mergeDraftMutation = useMergeRunbookDraft();
 
   // Cleanup files on unmount to prevent memory leaks
   useEffect(() => {
@@ -87,7 +99,7 @@ export function UploadTab({ onClose }: UploadTabProps) {
     }
   }
 
-  async function handleUpload() {
+  async function performFileUpload() {
     if (files.length === 0) return;
 
     setIsUploading(true);
@@ -133,6 +145,56 @@ export function UploadTab({ onClose }: UploadTabProps) {
     } finally {
       setIsUploading(false);
     }
+  }
+
+  async function handleUpload() {
+    if (files.length === 0) return;
+
+    // Smart duplicate check before creating a new runbook from a single uploaded markdown file
+    if (files.length === 1) {
+      setIsUploading(true);
+      setUploadError('');
+      try {
+        const file = files[0];
+        const content = await file.text();
+        const title = file.name.replace(/\.(md|txt)$/i, '').trim() || file.name;
+        const checkResult = await checkDuplicateMutation.mutateAsync({ title, content });
+        if (checkResult.has_duplicates && checkResult.matches.length > 0) {
+          setPendingUploadDraft({ title, content });
+          setDuplicateMatches(checkResult.matches);
+          setIsDuplicateDialogOpen(true);
+          setIsUploading(false);
+          return;
+        }
+      } catch (err) {
+        console.warn('Duplicate pre-check skipped:', err);
+      }
+      setIsUploading(false);
+    }
+
+    await performFileUpload();
+  }
+
+  async function handleUpdateExistingFromUpload(target: SimilarRunbookMatch, mode: 'append' | 'replace') {
+    if (!pendingUploadDraft) return;
+    try {
+      await mergeDraftMutation.mutateAsync({
+        target_runbook_id: target.id,
+        mode,
+        content: pendingUploadDraft.content,
+      });
+      toast.success(`Updated existing runbook "${target.name}" with uploaded content`);
+      setIsDuplicateDialogOpen(false);
+      handleCloseUpload();
+    } catch (error) {
+      console.error('Failed to update existing runbook:', error);
+      toast.error(`Failed to update "${target.name}". Please try again.`);
+    }
+  }
+
+  async function handleCreateNewUploadAnyway() {
+    setIsDuplicateDialogOpen(false);
+    await performFileUpload();
   }
 
   function handleCloseUpload() {
@@ -280,6 +342,21 @@ export function UploadTab({ onClose }: UploadTabProps) {
           </>
         )}
       </DialogFooter>
+
+      {pendingUploadDraft && (
+        <DuplicateRunbookDialog
+          open={isDuplicateDialogOpen}
+          onOpenChange={setIsDuplicateDialogOpen}
+          draftTitle={pendingUploadDraft.title}
+          draftContent={pendingUploadDraft.content}
+          matches={duplicateMatches}
+          isUpdating={mergeDraftMutation.isPending}
+          isCreating={isUploading || uploadRunbookMutation.isPending}
+          createLabel="Upload as New Runbook Anyway"
+          onUpdateExisting={handleUpdateExistingFromUpload}
+          onCreateNewAnyway={handleCreateNewUploadAnyway}
+        />
+      )}
     </div>
   );
 }

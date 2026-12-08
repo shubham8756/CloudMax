@@ -8,12 +8,53 @@ export interface Runbook {
   similarity_score?: number; // Only present in search results
 }
 
+export interface SimilarRunbookMatch {
+  id: string;
+  name: string;
+  source_type: 'file' | 'confluence' | 'ai_generated';
+  similarity_score: number;
+  content_size_bytes: number;
+  updated_at: string;
+  content_preview: string;
+  content: string;
+  matched_reasons: string[];
+}
+
+export interface DuplicateCheckRequest {
+  title: string;
+  content: string;
+  threshold?: number;
+  exclude_runbook_id?: string;
+}
+
+export interface DuplicateCheckResponse {
+  has_duplicates: boolean;
+  threshold: number;
+  matches: SimilarRunbookMatch[];
+  suggestion: string | null;
+}
+
+export interface CreateRunbookDraftRequest {
+  title: string;
+  content: string;
+  force_create?: boolean;
+}
+
+export interface MergeRunbookDraftRequest {
+  draft_id?: string;
+  target_runbook_id: string;
+  mode: 'append' | 'replace';
+  title?: string;
+  content?: string;
+}
+
 export interface RunbookDraft {
   id: string;
   name: string;
   created_at: string;
   updated_at: string;
   content: string;
+  suggested_matches?: SimilarRunbookMatch[];
 }
 
 export type RunbookDraftsResponse = RunbookDraft[];

@@ -3,8 +3,13 @@
   "version": "1.0.0",
   "description": "AI-powered Site Reliability Engineering Alert Dashboard with React frontend and FastAPI backend.",
   "main": "index.js",
+  "workspaces": [
+    "core/frontend"
+  ],
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "dev": "npm run dev --workspace=core/frontend",
+    "build": "npm run build --workspace=core/frontend",
+    "test": "npm run test --workspace=core/frontend",
     "prepare": "husky"
   },
   "repository": {

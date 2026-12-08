@@ -4,7 +4,12 @@ import {
   RunbookDraftsResponse,
   RunbooksResponse,
   RunbooksQueryParams,
-  BulkDeleteResponse
+  BulkDeleteResponse,
+  DuplicateCheckRequest,
+  DuplicateCheckResponse,
+  CreateRunbookDraftRequest,
+  MergeRunbookDraftRequest,
+  RunbookDraft,
 } from '../types/runbooks';
 
 export const fetchRunbooks = async (params: RunbooksQueryParams = {}): Promise<RunbooksResponse> => {
@@ -45,6 +50,33 @@ export const fetchRunbookById = async (id: string) => {
 
 export const fetchRunbookDrafts = async (): Promise<RunbookDraftsResponse> => {
   const response = await apiClient.get('/runbooks/drafts');
+  return response.data;
+};
+
+export const checkDuplicateRunbook = async (
+  request: DuplicateCheckRequest
+): Promise<DuplicateCheckResponse> => {
+  const response = await apiClient.post('/runbooks/check-duplicate', request);
+  return response.data;
+};
+
+export const createRunbookDraft = async (
+  request: CreateRunbookDraftRequest
+): Promise<RunbookDraft> => {
+  const response = await apiClient.post('/runbooks/drafts', request);
+  return response.data;
+};
+
+export const mergeRunbookDraft = async (
+  request: MergeRunbookDraftRequest
+): Promise<any> => {
+  const draftSegment = request.draft_id || 'new';
+  const response = await apiClient.post(`/runbooks/${draftSegment}/merge`, {
+    target_runbook_id: request.target_runbook_id,
+    mode: request.mode,
+    title: request.title,
+    content: request.content,
+  });
   return response.data;
 };
 
@@ -122,6 +154,37 @@ export const useApproveRunbookDraft = () => {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['runbook-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+    },
+  });
+};
+
+export const useCheckDuplicateRunbook = () => {
+  return useMutation({
+    mutationFn: checkDuplicateRunbook,
+  });
+};
+
+export const useCreateRunbookDraft = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: createRunbookDraft,
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['runbook-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+    },
+  });
+};
+
+export const useMergeRunbookDraft = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: mergeRunbookDraft,
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: ['runbook-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+      queryClient.invalidateQueries({ queryKey: ['runbook', variables.target_runbook_id] });
     },
   });
 };

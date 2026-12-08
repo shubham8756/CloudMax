@@ -49,8 +49,56 @@ class RunbookDetailResponse(BaseModel):
     content: str = Field(description="Full markdown content of the runbook")
 
 
+class SimilarRunbookMatch(BaseModel):
+    """Existing runbook that closely matches a proposed draft runbook."""
+    id: str = Field(description="Existing runbook ID")
+    name: str = Field(description="Existing runbook title")
+    source_type: str = Field(description="Source of the existing runbook")
+    similarity_score: float = Field(description="Similarity score from 0.0 to 1.0")
+    content_size_bytes: int = Field(description="Size of existing runbook in bytes")
+    updated_at: datetime = Field(description="Last updated timestamp of existing runbook")
+    content_preview: str = Field(description="Short preview excerpt of existing runbook")
+    content: str = Field(description="Full markdown content of existing runbook")
+    matched_reasons: list[str] = Field(default_factory=list, description="Reasons this runbook matched")
+
+
+class DuplicateCheckRequest(BaseModel):
+    """Request payload for checking similar runbooks before saving a draft."""
+    title: str = Field(default="", description="Proposed draft runbook title")
+    content: str = Field(default="", description="Proposed draft runbook markdown content")
+    threshold: float = Field(default=0.35, ge=0.0, le=1.0, description="Minimum similarity threshold")
+    exclude_runbook_id: Optional[str] = Field(default=None, description="Optional runbook ID to exclude from results")
+
+
+class DuplicateCheckResponse(BaseModel):
+    """Result of checking existing runbooks for similar content."""
+    has_duplicates: bool = Field(description="Whether one or more similar runbooks were found")
+    threshold: float = Field(description="Similarity threshold applied")
+    matches: list[SimilarRunbookMatch] = Field(default_factory=list, description="Matched existing runbooks ordered by similarity")
+    suggestion: Optional[str] = Field(default=None, description="Human-readable recommendation")
+
+
+class CreateRunbookDraftRequest(BaseModel):
+    """Request payload for creating a new draft runbook."""
+    title: str = Field(..., min_length=1, description="Draft runbook title")
+    content: str = Field(..., min_length=1, description="Draft runbook markdown content")
+    force_create: bool = Field(default=False, description="Bypass duplicate suggestion and save as a new draft anyway")
+
+
+class MergeRunbookDraftRequest(BaseModel):
+    """Request payload for updating an existing runbook with draft content."""
+    target_runbook_id: str = Field(..., description="ID of the existing runbook to update")
+    mode: str = Field(default="append", description="Merge strategy: 'append' or 'replace'")
+    title: Optional[str] = Field(default=None, description="Optional updated title for target runbook")
+    content: Optional[str] = Field(default=None, description="Optional custom merged content")
+
+
 class RunbookDraftListItem(RunbookDetailResponse):
     """A generated runbook draft awaiting human review."""
+    suggested_matches: list[SimilarRunbookMatch] = Field(
+        default_factory=list,
+        description="Similar existing runbooks suggested for update instead of creating a duplicate",
+    )
 
 
 class RunbookUpdateRequest(BaseModel):

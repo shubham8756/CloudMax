@@ -1,0 +1,5 @@
+{
+  "name": "CloudMax — SRE Ops",
+  "description": "AI-powered Site Reliability Engineering Alert Dashboard with automated, configurable LLM-backed triage.",
+  "requestFramePermissions": []
+}
