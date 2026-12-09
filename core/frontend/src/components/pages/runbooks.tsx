@@ -620,8 +620,13 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
                     {/* Checkbox column */}
                     <TableHead className="w-12 px-4">
                       <Checkbox
-                        checked={selectedRunbookIds.size > 0 && selectedRunbookIds.size === paginatedRunbooks.length}
-                        indeterminate={selectedRunbookIds.size > 0 && selectedRunbookIds.size < paginatedRunbooks.length}
+                        checked={
+                          selectedRunbookIds.size === 0
+                            ? false
+                            : selectedRunbookIds.size === paginatedRunbooks.length
+                              ? true
+                              : "indeterminate"
+                        }
                         onCheckedChange={toggleSelectAll}
                         aria-label="Select all runbooks"
                       />
