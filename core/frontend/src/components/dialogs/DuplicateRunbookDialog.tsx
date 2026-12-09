@@ -98,12 +98,16 @@ export function DuplicateRunbookDialog({
             </div>
             <div className="space-y-1">
               <DialogTitle className="text-lg font-semibold text-foreground">
-                Similar Runbook Already Exists
+                {selectedMatch.is_draft ? 'Similar Draft Runbook Already Exists' : 'Similar Runbook Already Exists'}
               </DialogTitle>
               <DialogDescription className="text-sm text-muted-foreground">
                 Before saving <span className="font-medium text-foreground">"{draftTitle}"</span>, we found{' '}
-                {matches.length === 1 ? 'an existing runbook' : `${matches.length} existing runbooks`} covering similar
-                procedures. Updating an existing runbook keeps incident triage guidance consolidated.
+                {matches.length === 1
+                  ? selectedMatch.is_draft
+                    ? 'an existing pending draft'
+                    : 'an existing runbook'
+                  : `${matches.length} existing runbooks or drafts`}{' '}
+                covering similar procedures. Updating it keeps incident triage guidance consolidated.
               </DialogDescription>
             </div>
           </div>
@@ -149,6 +153,16 @@ export function DuplicateRunbookDialog({
                         <span className="font-semibold text-sm text-foreground truncate">
                           {match.name}
                         </span>
+                        <Badge
+                          variant="outline"
+                          className={`flex-shrink-0 text-[10px] px-1.5 py-0 ${
+                            match.is_draft
+                              ? 'border-blue-300 bg-blue-50 text-blue-800'
+                              : 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          }`}
+                        >
+                          {match.is_draft ? 'Draft' : 'Published'}
+                        </Badge>
                       </div>
                       <Badge
                         variant="secondary"
@@ -287,7 +301,7 @@ export function DuplicateRunbookDialog({
               ) : (
                 <GitMerge className="h-4 w-4" />
               )}
-              Update Existing Runbook
+              {selectedMatch.is_draft ? 'Update Existing Draft' : 'Update Existing Runbook'}
             </Button>
           </div>
         </DialogFooter>

@@ -42,7 +42,10 @@ from src.server.models.api.runbooks import (
 )
 from src.server.models.db import AppConfigDBModel, RunbookDBModel, UserDBModel
 from src.server.services.confluence import ConfluenceService
-from src.server.services.runbook_generation import find_similar_runbooks
+from src.server.services.runbook_generation import (
+    find_similar_runbooks,
+    serialize_suggested_match_refs,
+)
 from src.server.utilities.embedding_manager import get_embedding_manager_async
 
 logger = logging.getLogger(__name__)
@@ -400,21 +403,29 @@ async def _find_similar_runbooks_with_vectors(
         session: AsyncSession,
         threshold: float = 0.35,
         exclude_runbook_id: int | None = None,
+        include_drafts: bool = True,
+        use_semantic: bool = False,
 ) -> list[SimilarRunbookMatch]:
-    """Combine lexical similarity and pgvector cosine similarity when embeddings are available."""
+    """Find similar runbooks using bounded SQL pre-filtering and optional pgvector search.
+
+    By default (`use_semantic=False`), performs zero LLM/embedding API calls and only
+    scores a bounded set of SQL-prefiltered candidates. Set `use_semantic=True` to
+    additionally blend pgvector HNSW cosine similarity.
+    """
     lexical_matches = await find_similar_runbooks(
         session,
         title=title,
         content=content,
-        threshold=0.0,
+        threshold=0.0 if use_semantic else threshold,
         exclude_runbook_id=exclude_runbook_id,
-        limit=50,
+        include_drafts=include_drafts,
+        limit=50 if use_semantic else 5,
     )
     matches_by_id: dict[str, dict] = {m["id"]: m for m in lexical_matches}
 
-    # Blend semantic similarity if embedding service is configured
+    # Blend semantic similarity ONLY when explicitly opted in
     query_text = f"{title}\n\n{content}".strip()
-    if query_text:
+    if use_semantic and query_text:
         query_embedding = await _generate_embedding(query_text, f"duplicate check {title}")
         if query_embedding:
             try:
@@ -455,6 +466,7 @@ async def _find_similar_runbooks_with_vectors(
                             "id": rid,
                             "name": row.title,
                             "source_type": row.source_type,
+                            "is_draft": False,
                             "similarity_score": round(semantic_score, 3),
                             "content_size_bytes": row.content_size_bytes,
                             "updated_at": row.updated_at,
@@ -494,9 +506,12 @@ async def check_duplicate_runbook(
         session=session,
         threshold=request.threshold,
         exclude_runbook_id=exclude_id,
+        include_drafts=request.include_drafts,
+        use_semantic=request.use_semantic,
     )
+    top_label = "draft runbook" if (matches and matches[0].is_draft) else "runbook"
     suggestion = (
-        f"A similar runbook ('{matches[0].name}') already exists ({int(matches[0].similarity_score * 100)}% match). "
+        f"A similar {top_label} ('{matches[0].name}') already exists ({int(matches[0].similarity_score * 100)}% match). "
         "Consider updating it instead of creating a new one."
         if matches
         else None
@@ -514,21 +529,69 @@ async def list_runbook_drafts(
         current_user: str = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session)
 ) -> list[RunbookDraftListItem]:
-    """List generated runbook drafts that still need human review."""
+    """List generated runbook drafts with O(1) batched lookup of stored match hints."""
     result = await session.scalars(
         select(RunbookDBModel)
         .where(RunbookDBModel.is_draft.is_(True))
         .order_by(RunbookDBModel.created_at.desc())
     )
     drafts = list(result)
+
+    # Collect referenced target runbook IDs from draft metadata (avoids O(D*N) scans)
+    referenced_ids: set[int] = set()
+    refs_per_draft: dict[int, list[dict]] = {}
+    for runbook in drafts:
+        meta = runbook.source_metadata or {}
+        stored_refs = meta.get("suggested_matches")
+        if not isinstance(stored_refs, list) and meta.get("suggested_update_runbook_id"):
+            stored_refs = [
+                {
+                    "id": str(meta["suggested_update_runbook_id"]),
+                    "similarity_score": float(meta.get("suggested_update_similarity") or 0.5),
+                    "matched_reasons": ["Detected similar runbook when draft was created"],
+                }
+            ]
+        valid_refs: list[dict] = []
+        for ref in stored_refs or []:
+            try:
+                ref_id = int(ref["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if ref_id == runbook.id:
+                continue
+            referenced_ids.add(ref_id)
+            valid_refs.append(ref)
+        refs_per_draft[runbook.id] = valid_refs
+
+    targets_by_id: dict[int, RunbookDBModel] = {}
+    if referenced_ids:
+        target_rows = await session.scalars(
+            select(RunbookDBModel).where(RunbookDBModel.id.in_(referenced_ids))
+        )
+        targets_by_id = {row.id: row for row in target_rows}
+
     items: list[RunbookDraftListItem] = []
     for runbook in drafts:
-        raw_matches = await find_similar_runbooks(
-            session,
-            title=runbook.title,
-            content=runbook.content,
-            exclude_runbook_id=runbook.id,
-        )
+        hydrated_matches: list[SimilarRunbookMatch] = []
+        for ref in refs_per_draft.get(runbook.id, []):
+            target = targets_by_id.get(int(ref["id"]))
+            if not target:
+                continue
+            preview_lines = [line.strip() for line in target.content.splitlines() if line.strip()]
+            hydrated_matches.append(
+                SimilarRunbookMatch(
+                    id=str(target.id),
+                    name=target.title,
+                    source_type=target.source_type,
+                    is_draft=bool(target.is_draft),
+                    similarity_score=float(ref.get("similarity_score", 0.5)),
+                    content_size_bytes=target.content_size_bytes,
+                    updated_at=target.updated_at,
+                    content_preview=" ".join(preview_lines[:3])[:240],
+                    content=target.content,
+                    matched_reasons=list(ref.get("matched_reasons") or ["High content similarity"]),
+                )
+            )
         items.append(
             RunbookDraftListItem(
                 id=str(runbook.id),
@@ -536,7 +599,7 @@ async def list_runbook_drafts(
                 created_at=runbook.created_at,
                 updated_at=runbook.updated_at,
                 content=runbook.content,
-                suggested_matches=[SimilarRunbookMatch(**m) for m in raw_matches],
+                suggested_matches=hydrated_matches,
             )
         )
     return items
@@ -548,7 +611,7 @@ async def create_draft_runbook_endpoint(
         current_user: str = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session),
 ) -> RunbookDraftListItem:
-    """Create a new draft runbook after running a smart duplicate check."""
+    """Create a new draft runbook after running a fast zero-LLM duplicate check."""
     clean_title = request.title.strip()
     clean_content = request.content.strip()
     if not clean_title or not clean_content:
@@ -558,6 +621,7 @@ async def create_draft_runbook_endpoint(
         title=clean_title,
         content=clean_content,
         session=session,
+        use_semantic=False,
     )
     if matches and not request.force_create:
         raise HTTPException(
@@ -573,11 +637,14 @@ async def create_draft_runbook_endpoint(
             },
         )
 
-    source_metadata = {}
+    source_metadata: dict = {}
     if matches:
         source_metadata["suggested_update_runbook_id"] = matches[0].id
         source_metadata["suggested_update_runbook_title"] = matches[0].name
         source_metadata["suggested_update_similarity"] = matches[0].similarity_score
+        source_metadata["suggested_matches"] = serialize_suggested_match_refs(
+            [m.model_dump() for m in matches]
+        )
 
     draft = RunbookDBModel(
         title=clean_title,
@@ -639,11 +706,12 @@ async def merge_runbook_draft_into_existing(
     target.content_size_bytes = len(merged_content.encode("utf-8"))
     target.updated_at = dt.now(timezone.utc)
 
-    embedding = await _generate_embedding(merged_content, f"merged runbook {target.id}")
-    if embedding:
-        target.embedding = _normalize_embedding_vector(embedding)
+    if not target.is_draft:
+        embedding = await _generate_embedding(merged_content, f"merged runbook {target.id}")
+        if embedding:
+            target.embedding = _normalize_embedding_vector(embedding)
 
-    if draft and draft.is_draft:
+    if draft and draft.is_draft and draft.id != target.id:
         await session.delete(draft)
 
     await session.commit()

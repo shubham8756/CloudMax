@@ -1,16 +1,15 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { Textarea } from '../ui/textarea';
 import { DialogFooter } from '../ui/dialog';
-import { AlertTriangle, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, Search, Sparkles } from 'lucide-react';
 import {
   useCheckDuplicateRunbook,
   useCreateRunbookDraft,
   useMergeRunbookDraft,
 } from '../../hooks/useRunbooks';
-import { useDebounce } from '../../hooks/useDebounce';
 import { SimilarRunbookMatch } from '../../types/runbooks';
 import { DuplicateRunbookDialog } from './DuplicateRunbookDialog';
 import { toast } from 'sonner';
@@ -22,47 +21,47 @@ interface CreateDraftTabProps {
 export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
-  const [liveMatches, setLiveMatches] = useState<SimilarRunbookMatch[]>([]);
+  const [checkedMatches, setCheckedMatches] = useState<SimilarRunbookMatch[] | null>(null);
   const [duplicateDialogMatches, setDuplicateDialogMatches] = useState<SimilarRunbookMatch[]>([]);
   const [isDuplicateDialogOpen, setIsDuplicateDialogOpen] = useState(false);
-
-  const debouncedTitle = useDebounce(title, 450);
-  const debouncedContent = useDebounce(content, 450);
 
   const checkDuplicateMutation = useCheckDuplicateRunbook();
   const createDraftMutation = useCreateRunbookDraft();
   const mergeDraftMutation = useMergeRunbookDraft();
 
-  // Live background duplicate scan while authoring
-  useEffect(() => {
-    const trimmedTitle = debouncedTitle.trim();
-    const trimmedContent = debouncedContent.trim();
-    if (trimmedTitle.length < 3 && trimmedContent.length < 20) {
-      setLiveMatches([]);
-      return;
+  function handleTitleChange(value: string) {
+    setTitle(value);
+    if (checkedMatches !== null) {
+      setCheckedMatches(null);
     }
+  }
 
-    let cancelled = false;
-    checkDuplicateMutation
-      .mutateAsync({
-        title: trimmedTitle,
-        content: trimmedContent,
-      })
-      .then((res) => {
-        if (!cancelled) {
-          setLiveMatches(res.matches || []);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setLiveMatches([]);
-        }
+  function handleContentChange(value: string) {
+    setContent(value);
+    if (checkedMatches !== null) {
+      setCheckedMatches(null);
+    }
+  }
+
+  // Explicit on-demand check (no chatty keystroke requests)
+  async function handleManualDuplicateCheck() {
+    const cleanTitle = title.trim();
+    const cleanContent = content.trim();
+    if (!cleanTitle && !cleanContent) return;
+
+    try {
+      const checkResult = await checkDuplicateMutation.mutateAsync({
+        title: cleanTitle,
+        content: cleanContent,
+        include_drafts: true,
+        use_semantic: false,
       });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [debouncedTitle, debouncedContent]);
+      setCheckedMatches(checkResult.matches || []);
+    } catch (error) {
+      console.error('Failed to check for similar runbooks:', error);
+      toast.error('Could not check for similar runbooks right now.');
+    }
+  }
 
   async function handleSaveDraft(e: React.FormEvent) {
     e.preventDefault();
@@ -71,14 +70,17 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
     if (!cleanTitle || !cleanContent) return;
 
     try {
-      // Smart Duplicate Check before saving a new draft runbook
+      // Single zero-LLM duplicate check right before saving a new draft runbook
       const checkResult = await checkDuplicateMutation.mutateAsync({
         title: cleanTitle,
         content: cleanContent,
+        include_drafts: true,
+        use_semantic: false,
       });
 
+      setCheckedMatches(checkResult.matches || []);
+
       if (checkResult.has_duplicates && checkResult.matches.length > 0) {
-        setLiveMatches(checkResult.matches);
         setDuplicateDialogMatches(checkResult.matches);
         setIsDuplicateDialogOpen(true);
         return;
@@ -95,6 +97,7 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
       // Handle 409 conflict with duplicate_check payload if server caught a duplicate
       const serverDuplicate = error?.response?.data?.detail?.duplicate_check;
       if (error?.response?.status === 409 && serverDuplicate?.matches?.length) {
+        setCheckedMatches(serverDuplicate.matches);
         setDuplicateDialogMatches(serverDuplicate.matches);
         setIsDuplicateDialogOpen(true);
         return;
@@ -111,8 +114,9 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
         mode,
         content: content.trim(),
       });
+      const targetLabel = target.is_draft ? 'draft' : 'runbook';
       toast.success(
-        `Updated existing runbook "${target.name}" (${mode === 'append' ? 'appended draft' : 'replaced content'})`
+        `Updated existing ${targetLabel} "${target.name}" (${mode === 'append' ? 'appended draft' : 'replaced content'})`
       );
       setIsDuplicateDialogOpen(false);
       onClose();
@@ -138,17 +142,19 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
     }
   }
 
-  const canSubmit =
-    title.trim().length > 0 &&
-    content.trim().length > 0 &&
-    !createDraftMutation.isPending &&
-    !mergeDraftMutation.isPending;
+  const isBusy =
+    checkDuplicateMutation.isPending ||
+    createDraftMutation.isPending ||
+    mergeDraftMutation.isPending;
+
+  const canCheck = (title.trim().length > 0 || content.trim().length > 0) && !isBusy;
+  const canSubmit = title.trim().length > 0 && content.trim().length > 0 && !isBusy;
 
   return (
     <>
       <form onSubmit={handleSaveDraft} className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Draft a new Markdown runbook. Before saving, CloudMax checks your library for similar runbooks and suggests updating an existing one if there is overlap.
+          Draft a new Markdown runbook. Before saving, CloudMax checks existing runbooks and pending drafts for similar procedures and suggests updating an existing one if there is overlap.
         </p>
 
         <div className="space-y-2">
@@ -156,7 +162,7 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
           <Input
             id="draft-runbook-title"
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            onChange={(e) => handleTitleChange(e.target.value)}
             placeholder="e.g. Kafka Booking DLQ Spike Triage"
             required
           />
@@ -167,25 +173,25 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
           <Textarea
             id="draft-runbook-content"
             value={content}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => handleContentChange(e.target.value)}
             placeholder={'# Overview\nDescribe trigger conditions, investigation steps, and remediation...\n\n## Steps\n1. Check service metrics and logs\n2. Mitigate root cause'}
             className="min-h-[180px] font-mono text-sm"
             required
           />
         </div>
 
-        {/* Live smart duplicate detection banner */}
-        {liveMatches.length > 0 ? (
+        {/* On-demand / pre-save duplicate check status */}
+        {checkedMatches && checkedMatches.length > 0 ? (
           <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-start gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-700 mt-0.5 flex-shrink-0" />
                 <div className="space-y-0.5">
                   <p className="font-medium text-amber-950">
-                    Similar runbook detected: "{liveMatches[0].name}" ({Math.round(liveMatches[0].similarity_score * 100)}% match)
+                    Similar {checkedMatches[0].is_draft ? 'draft' : 'runbook'} detected: "{checkedMatches[0].name}" ({Math.round(checkedMatches[0].similarity_score * 100)}% match)
                   </p>
                   <p className="text-xs text-amber-800">
-                    Consider updating this existing runbook instead of creating a duplicate.
+                    Consider updating this existing {checkedMatches[0].is_draft ? 'pending draft' : 'runbook'} instead of creating a duplicate.
                   </p>
                 </div>
               </div>
@@ -195,7 +201,7 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
                 size="sm"
                 className="h-7 text-xs border-amber-400 bg-white text-amber-900 hover:bg-amber-100 flex-shrink-0"
                 onClick={() => {
-                  setDuplicateDialogMatches(liveMatches);
+                  setDuplicateDialogMatches(checkedMatches);
                   setIsDuplicateDialogOpen(true);
                 }}
               >
@@ -203,15 +209,32 @@ export function CreateDraftTab({ onClose }: CreateDraftTabProps) {
               </Button>
             </div>
           </div>
-        ) : title.trim().length >= 3 && content.trim().length >= 20 && !checkDuplicateMutation.isPending ? (
+        ) : checkedMatches && checkedMatches.length === 0 ? (
           <div className="flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-800">
             <CheckCircle2 className="h-4 w-4 text-emerald-600 flex-shrink-0" />
-            <span>No similar runbooks found — ready to save as a new draft.</span>
+            <span>No similar runbooks or drafts found — ready to save as a new draft.</span>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <Sparkles className="h-3.5 w-3.5 text-primary" />
-            <span>Smart duplicate check runs automatically before saving.</span>
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <span>Duplicate check runs automatically when you save (no background API calls while typing).</span>
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={!canCheck}
+              onClick={handleManualDuplicateCheck}
+              className="h-7 gap-1.5 text-xs text-primary flex-shrink-0"
+            >
+              {checkDuplicateMutation.isPending ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Search className="h-3.5 w-3.5" />
+              )}
+              Check Similar
+            </Button>
           </div>
         )}
 

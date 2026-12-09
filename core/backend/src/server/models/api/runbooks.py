@@ -50,10 +50,11 @@ class RunbookDetailResponse(BaseModel):
 
 
 class SimilarRunbookMatch(BaseModel):
-    """Existing runbook that closely matches a proposed draft runbook."""
-    id: str = Field(description="Existing runbook ID")
-    name: str = Field(description="Existing runbook title")
+    """Existing runbook or draft that closely matches a proposed draft runbook."""
+    id: str = Field(description="Existing runbook or draft ID")
+    name: str = Field(description="Existing runbook or draft title")
     source_type: str = Field(description="Source of the existing runbook")
+    is_draft: bool = Field(default=False, description="True if the matched item is an existing pending draft")
     similarity_score: float = Field(description="Similarity score from 0.0 to 1.0")
     content_size_bytes: int = Field(description="Size of existing runbook in bytes")
     updated_at: datetime = Field(description="Last updated timestamp of existing runbook")
@@ -63,11 +64,16 @@ class SimilarRunbookMatch(BaseModel):
 
 
 class DuplicateCheckRequest(BaseModel):
-    """Request payload for checking similar runbooks before saving a draft."""
+    """Request payload for checking similar runbooks and drafts before saving a draft."""
     title: str = Field(default="", description="Proposed draft runbook title")
     content: str = Field(default="", description="Proposed draft runbook markdown content")
     threshold: float = Field(default=0.35, ge=0.0, le=1.0, description="Minimum similarity threshold")
     exclude_runbook_id: Optional[str] = Field(default=None, description="Optional runbook ID to exclude from results")
+    include_drafts: bool = Field(default=True, description="Whether to also check existing pending drafts for duplicates")
+    use_semantic: bool = Field(
+        default=False,
+        description="Opt-in pgvector semantic check (calls embedding model once); defaults to fast zero-LLM DB check",
+    )
 
 
 class DuplicateCheckResponse(BaseModel):

@@ -230,13 +230,26 @@ export function mockBackendPlugin(): Plugin {
     title: string,
     content: string,
     threshold = 0.35,
-    excludeId?: string
+    excludeId?: string,
+    includeDrafts = true
   ) => {
     const normTitle = (title || '').trim().toLowerCase();
     const draftTitleTokens = tokenize(title);
     const draftAllTokens = tokenize(`${title} ${content}`);
 
-    const matches = runbooks
+    const candidates = [
+      ...runbooks.map((rb) => ({ ...rb, is_draft: false })),
+      ...(includeDrafts
+        ? runbookDrafts.map((d) => ({
+            ...d,
+            source_type: d.source_type || 'ai_generated',
+            content_size_bytes: d.content_size_bytes ?? Buffer.byteLength(d.content || '', 'utf8'),
+            is_draft: true,
+          }))
+        : []),
+    ];
+
+    const matches = candidates
       .filter((rb) => !excludeId || rb.id !== excludeId)
       .map((rb) => {
         const existingNormTitle = (rb.name || '').trim().toLowerCase();
@@ -245,6 +258,7 @@ export function mockBackendPlugin(): Plugin {
             id: rb.id,
             name: rb.name,
             source_type: rb.source_type,
+            is_draft: Boolean(rb.is_draft),
             similarity_score: 0.98,
             content_size_bytes: rb.content_size_bytes,
             updated_at: rb.updated_at,
@@ -303,6 +317,7 @@ export function mockBackendPlugin(): Plugin {
           id: rb.id,
           name: rb.name,
           source_type: rb.source_type,
+          is_draft: Boolean(rb.is_draft),
           similarity_score: score,
           content_size_bytes: rb.content_size_bytes,
           updated_at: rb.updated_at,
@@ -755,19 +770,22 @@ export function mockBackendPlugin(): Plugin {
         if (method === 'POST' && path === '/runbooks/check-duplicate') {
           const body = await readJsonBody(req);
           const threshold = typeof body.threshold === 'number' ? body.threshold : 0.35;
+          const includeDrafts = body.include_drafts !== false;
           const matches = findSimilarRunbooks(
             body.title || '',
             body.content || '',
             threshold,
-            body.exclude_runbook_id
+            body.exclude_runbook_id,
+            includeDrafts
           );
+          const topLabel = matches[0]?.is_draft ? 'draft runbook' : 'runbook';
           return sendJson(res, 200, {
             has_duplicates: matches.length > 0,
             threshold,
             matches,
             suggestion:
               matches.length > 0
-                ? `A similar runbook ('${matches[0].name}') already exists (${Math.round(matches[0].similarity_score * 100)}% match). Consider updating it instead of creating a new one.`
+                ? `A similar ${topLabel} ('${matches[0].name}') already exists (${Math.round(matches[0].similarity_score * 100)}% match). Consider updating it instead of creating a new one.`
                 : null,
           });
         }
@@ -945,7 +963,9 @@ export function mockBackendPlugin(): Plugin {
           }
           if (action === 'merge' && method === 'POST') {
             const body = await readJsonBody(req);
-            const target = runbooks.find((r) => r.id === body.target_runbook_id);
+            const target =
+              runbooks.find((r) => r.id === body.target_runbook_id) ||
+              runbookDrafts.find((d) => d.id === body.target_runbook_id);
             if (!target) {
               return sendJson(res, 404, { detail: 'Target runbook not found' });
             }
@@ -960,7 +980,7 @@ export function mockBackendPlugin(): Plugin {
             }
             target.content_size_bytes = Buffer.byteLength(target.content, 'utf8');
             target.updated_at = new Date().toISOString();
-            if (draftIdx >= 0) {
+            if (draftIdx >= 0 && runbookDrafts[draftIdx].id !== target.id) {
               runbookDrafts.splice(draftIdx, 1);
             }
             return sendJson(res, 200, target);

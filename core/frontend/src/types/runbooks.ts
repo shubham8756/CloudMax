@@ -12,6 +12,7 @@ export interface SimilarRunbookMatch {
   id: string;
   name: string;
   source_type: 'file' | 'confluence' | 'ai_generated';
+  is_draft?: boolean;
   similarity_score: number;
   content_size_bytes: number;
   updated_at: string;
@@ -25,6 +26,8 @@ export interface DuplicateCheckRequest {
   content: string;
   threshold?: number;
   exclude_runbook_id?: string;
+  include_drafts?: boolean;
+  use_semantic?: boolean;
 }
 
 export interface DuplicateCheckResponse {

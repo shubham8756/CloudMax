@@ -269,6 +269,8 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
         title: draft.name,
         content: draft.content,
         exclude_runbook_id: draft.id,
+        include_drafts: true,
+        use_semantic: false,
       });
 
       if (checkResult.has_duplicates && checkResult.matches.length > 0) {
@@ -306,7 +308,7 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
         content: duplicateReviewDraft.content,
       });
       toast.success(
-        `Updated existing runbook "${target.name}" instead of creating a duplicate`
+        `Updated existing ${target.is_draft ? 'draft' : 'runbook'} "${target.name}" instead of creating a duplicate`
       );
       setIsDraftDuplicateDialogOpen(false);
       setDuplicateReviewDraft(null);
@@ -492,10 +494,10 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
                           <AlertTriangle className="h-4 w-4 text-amber-700 mt-0.5 flex-shrink-0" />
                           <div>
                             <p className="font-medium text-amber-950">
-                              Similar runbook already exists: "{topMatch.name}" ({Math.round(topMatch.similarity_score * 100)}% match)
+                              Similar {topMatch.is_draft ? 'draft' : 'runbook'} already exists: "{topMatch.name}" ({Math.round(topMatch.similarity_score * 100)}% match)
                             </p>
                             <p className="text-xs text-amber-800">
-                              {topMatch.matched_reasons.join(' • ')} — Consider updating the existing runbook instead of creating a new one.
+                              {topMatch.matched_reasons.join(' • ')} — Consider updating the existing {topMatch.is_draft ? 'draft' : 'runbook'} instead of creating a new one.
                             </p>
                           </div>
                         </div>
@@ -505,7 +507,7 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
                           onClick={() => handleOpenDuplicateSuggestionForDraft(draft)}
                         >
                           <GitMerge className="h-4 w-4" />
-                          Update Existing Runbook
+                          {topMatch.is_draft ? 'Update Existing Draft' : 'Update Existing Runbook'}
                         </Button>
                       </div>
                     )}

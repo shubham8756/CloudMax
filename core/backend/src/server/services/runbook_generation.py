@@ -2,7 +2,7 @@
 
 import re
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.server.models.db import RunbookDBModel
@@ -57,6 +57,9 @@ _STOP_WORDS = {
     "check", "verify", "confirm", "inspect", "ensure", "mitigation", "remediation",
 }
 
+DEFAULT_CANDIDATE_LIMIT = 50
+MAX_PREFILTER_KEYWORDS = 8
+
 
 def _normalize_token(token: str) -> str:
     if len(token) > 4 and token.endswith("ies"):
@@ -70,6 +73,36 @@ def _tokenize(text: str) -> set[str]:
     tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
     normalized = {_normalize_token(t) for t in tokens if len(t) > 1}
     return {t for t in normalized if t not in _STOP_WORDS}
+
+
+def extract_search_keywords(
+    title: str,
+    content: str,
+    max_keywords: int = MAX_PREFILTER_KEYWORDS,
+) -> list[str]:
+    """Extract high-signal keywords for bounded SQL pre-filtering (zero LLM calls).
+
+    Prioritizes title tokens first, then longest distinctive content tokens, so the
+    database pre-filter stays small and selective even with thousands of runbooks.
+    """
+    title_tokens = sorted(
+        (t for t in _tokenize(title) if len(t) >= 3),
+        key=lambda t: (-len(t), t),
+    )
+    body_tokens = sorted(
+        (t for t in _tokenize(content) if len(t) >= 4 and t not in set(title_tokens)),
+        key=lambda t: (-len(t), t),
+    )
+
+    keywords: list[str] = []
+    seen: set[str] = set()
+    for token in title_tokens + body_tokens:
+        if token not in seen:
+            seen.add(token)
+            keywords.append(token)
+        if len(keywords) >= max_keywords:
+            break
+    return keywords
 
 
 def compute_runbook_similarity(
@@ -90,6 +123,9 @@ def compute_runbook_similarity(
     existing_title_tokens = _tokenize(existing_title)
     draft_all_tokens = _tokenize(f"{draft_title} {draft_content}")
     existing_all_tokens = _tokenize(f"{existing_title} {existing_content}")
+
+    if not draft_all_tokens or not existing_all_tokens:
+        return 0.0, []
 
     title_overlap = draft_title_tokens & existing_title_tokens
     title_union = draft_title_tokens | existing_title_tokens
@@ -140,6 +176,19 @@ def compute_runbook_similarity(
     return round(score, 3), reasons
 
 
+def serialize_suggested_match_refs(matches: list[dict], max_refs: int = 3) -> list[dict]:
+    """Store lightweight match references in source_metadata so list_drafts avoids N+1 scans."""
+    return [
+        {
+            "id": str(m["id"]),
+            "similarity_score": float(m["similarity_score"]),
+            "matched_reasons": list(m.get("matched_reasons") or []),
+            "is_draft": bool(m.get("is_draft", False)),
+        }
+        for m in matches[:max_refs]
+    ]
+
+
 async def find_similar_runbooks(
     session: AsyncSession,
     *,
@@ -147,12 +196,37 @@ async def find_similar_runbooks(
     content: str,
     threshold: float = 0.35,
     exclude_runbook_id: int | None = None,
+    include_drafts: bool = True,
     limit: int = 5,
+    candidate_limit: int = DEFAULT_CANDIDATE_LIMIT,
 ) -> list[dict]:
-    """Find published runbooks similar to a proposed draft runbook."""
-    stmt = select(RunbookDBModel).where(RunbookDBModel.is_draft.is_(False))
+    """Find similar runbooks/drafts using bounded SQL pre-filtering + lexical re-ranking.
+
+    Stage 1 pushes keyword pre-filtering to SQL with a strict LIMIT (`candidate_limit`)
+    so the query does not load the entire runbooks table into Python memory as the
+    library grows. Stage 2 re-ranks only those bounded candidates in memory with zero
+    LLM/embedding calls.
+    """
+    norm_title = (title or "").strip().lower()
+    keywords = extract_search_keywords(title, content)
+    if not norm_title and not keywords:
+        return []
+
+    sql_filters = []
+    if norm_title:
+        sql_filters.append(func.lower(RunbookDBModel.title) == norm_title)
+    for kw in keywords:
+        pattern = f"%{kw}%"
+        sql_filters.append(RunbookDBModel.title.ilike(pattern))
+        sql_filters.append(RunbookDBModel.content.ilike(pattern))
+
+    stmt = select(RunbookDBModel).where(or_(*sql_filters))
+    if not include_drafts:
+        stmt = stmt.where(RunbookDBModel.is_draft.is_(False))
     if exclude_runbook_id is not None:
         stmt = stmt.where(RunbookDBModel.id != exclude_runbook_id)
+
+    stmt = stmt.order_by(RunbookDBModel.updated_at.desc()).limit(candidate_limit)
 
     result = await session.scalars(stmt)
     candidates = list(result)
@@ -170,6 +244,7 @@ async def find_similar_runbooks(
                     "id": str(candidate.id),
                     "name": candidate.title,
                     "source_type": candidate.source_type,
+                    "is_draft": bool(candidate.is_draft),
                     "similarity_score": score,
                     "content_size_bytes": candidate.content_size_bytes,
                     "updated_at": candidate.updated_at,
@@ -235,6 +310,7 @@ async def create_runbook_draft(
         source_metadata["suggested_update_runbook_id"] = top_match["id"]
         source_metadata["suggested_update_runbook_title"] = top_match["name"]
         source_metadata["suggested_update_similarity"] = top_match["similarity_score"]
+        source_metadata["suggested_matches"] = serialize_suggested_match_refs(similar_matches)
 
     runbook = RunbookDBModel(
         title=runbook_title,
