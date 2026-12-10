@@ -21,6 +21,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Fix,
     [switch]$Backend,
     [switch]$Frontend,
     [switch]$Docker,
@@ -38,6 +39,9 @@ Usage:
   .\scripts\pre_pr_check.ps1 [OPTIONS]
 
 Options:
+  -Fix          Auto-fix local PR issues: remove stray preview files from git,
+                untrack .env files, restore upstream vite.config.ts if modified,
+                install missing frontend node_modules, and set up backend .venv
   -Backend      Run backend checks only
   -Frontend     Run frontend checks only
   -Docker       Also run 'docker build' for core\backend
@@ -84,19 +88,50 @@ if (Test-Cmd "git") {
 }
 
 if ($isGit) {
+    if ($Fix) {
+        Write-Info "[-Fix] Cleaning stray preview files and untracking local .env files..."
+        foreach ($pf in @("metadata.json", "core/frontend/mock-api.ts")) {
+            & git ls-files --error-unmatch $pf *> $null
+            if ($LASTEXITCODE -eq 0) {
+                & git rm -f $pf *> $null
+            } elseif (Test-Path $pf) {
+                Remove-Item -Force $pf
+            }
+        }
+        foreach ($ef in @("core/backend/.env", "agents/code-triage/.env")) {
+            & git ls-files --error-unmatch $ef *> $null
+            if ($LASTEXITCODE -eq 0) {
+                & git rm --cached $ef *> $null
+            }
+        }
+        if ((Test-Path "core/frontend/vite.config.ts") -and (Select-String -Path "core/frontend/vite.config.ts" -Pattern "mock-api" -Quiet)) {
+            & git rev-parse --verify origin/main *> $null
+            if ($LASTEXITCODE -eq 0) {
+                & git checkout origin/main -- core/frontend/vite.config.ts
+                Write-Info "Restored core/frontend/vite.config.ts from origin/main"
+            }
+        }
+    }
+
     $stray = @()
     foreach ($candidate in @("metadata.json", "core/frontend/mock-api.ts", "core/backend/.env", "agents/code-triage/.env")) {
         & git ls-files --error-unmatch $candidate *> $null
         $tracked = ($LASTEXITCODE -eq 0)
         $status = (& git status --porcelain -- $candidate 2>$null)
-        if ($tracked -or $status) {
+        if ($tracked -or (($candidate -notlike "*.env") -and $status)) {
             $stray += $candidate
         }
     }
     if ($stray.Count -gt 0) {
-        Write-Fail "Found files that should NOT be committed in a CloudMax PR: $($stray -join ', ')"
+        Write-Fail "Found files that should NOT be committed in a CloudMax PR: $($stray -join ', ') (run with -Fix to clean)"
     } else {
-        Write-Pass "No stray preview or .env files detected in git status"
+        Write-Pass "No stray preview or tracked .env files detected in git"
+    }
+
+    if ((Test-Path "core/frontend/vite.config.ts") -and (Select-String -Path "core/frontend/vite.config.ts" -Pattern "mock-api" -Quiet)) {
+        Write-Fail "core/frontend/vite.config.ts still references mock-api (run with -Fix to restore from origin/main)"
+    } else {
+        Write-Pass "core/frontend/vite.config.ts is clean of preview mock-api"
     }
 
     $diffBase = "HEAD"
@@ -124,6 +159,17 @@ if ($RunBackend) {
     $venvPython = Join-Path $backendDir ".venv\Scripts\python.exe"
     $venvPytest = Join-Path $backendDir ".venv\Scripts\pytest.exe"
     $venvRuff   = Join-Path $backendDir ".venv\Scripts\ruff.exe"
+
+    if ($Fix -and -not (Test-Path $venvPytest)) {
+        $sysPy = if (Test-Cmd "python") { "python" } elseif (Test-Cmd "python3") { "python3" } else { $null }
+        if ($sysPy) {
+            Write-Info "[-Fix] Creating core\backend\.venv and installing backend requirements + ruff..."
+            Push-Location $backendDir
+            & $sysPy -m venv .venv
+            & $venvPython -m pip install -r py_requirements.txt ruff==0.17.6
+            Pop-Location
+        }
+    }
 
     $pythonBin = if (Test-Path $venvPython) { $venvPython } elseif (Test-Cmd "python") { "python" } elseif (Test-Cmd "python3") { "python3" } else { $null }
     $pytestBin = if (Test-Path $venvPytest) { $venvPytest } elseif (Test-Cmd "pytest") { "pytest" } else { $null }
@@ -165,7 +211,7 @@ if ($RunBackend) {
         }
         Pop-Location
     } else {
-        Write-Skip "ruff not installed (optional: pip install ruff==0.17.6)"
+        Write-Skip "ruff not installed (run with -Fix or: pip install ruff==0.17.6)"
     }
 
     # 2c. Pytest
@@ -199,7 +245,7 @@ if ($RunBackend) {
         }
         Pop-Location
     } else {
-        Write-Skip "pytest not installed (run: cd core\backend; python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r py_requirements.txt)"
+        Write-Skip "pytest not installed (run with -Fix or: cd core\backend; python -m venv .venv; .\.venv\Scripts\Activate.ps1; pip install -r py_requirements.txt)"
     }
 
     # 2d. Optional Docker build
@@ -228,6 +274,17 @@ if ($RunFrontend) {
     if (Test-Cmd "npm") {
         $frontendDir = Join-Path $RepoRoot "core\frontend"
         Push-Location $frontendDir
+
+        $viteLocal = Join-Path $frontendDir "node_modules\.bin\vite.cmd"
+        $viteRoot  = Join-Path $RepoRoot "node_modules\.bin\vite.cmd"
+        if (-not (Test-Path $viteLocal) -and -not (Test-Path $viteRoot)) {
+            if ($Fix) {
+                Write-Info "[-Fix] Installing frontend dependencies (npm install)..."
+                & npm install
+            } else {
+                Write-Info "Frontend node_modules missing — run '.\scripts\pre_pr_check.ps1 -Fix' or 'cd core\frontend; npm install'."
+            }
+        }
 
         Write-Info "Running frontend unit tests (Vitest)..."
         & npm test

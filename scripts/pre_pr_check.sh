@@ -30,6 +30,7 @@ RUN_BACKEND=1
 RUN_FRONTEND=1
 RUN_DOCKER=0
 RUN_FULL=0
+AUTO_FIX=0
 
 PASSED=0
 FAILED=0
@@ -62,6 +63,9 @@ Usage:
   ./scripts/pre_pr_check.sh [OPTIONS]
 
 Options:
+  --fix         Auto-fix local PR issues: remove stray preview files from git,
+                untrack .env files, restore upstream vite.config.ts if modified,
+                install missing frontend node_modules, and set up backend .venv
   --backend     Run backend checks only
   --frontend    Run frontend checks only
   --docker      Also run 'docker build' for core/backend
@@ -72,6 +76,10 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --fix)
+      AUTO_FIX=1
+      shift
+      ;;
     --backend)
       RUN_BACKEND=1
       RUN_FRONTEND=0
@@ -113,18 +121,48 @@ echo -e "${CYAN}${BOLD}=========================================================
 section "1. Git Hygiene & Secret Check"
 
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if [[ "$AUTO_FIX" -eq 1 ]]; then
+    info "[--fix] Cleaning stray preview files and untracking local .env files..."
+    for preview_file in "metadata.json" "core/frontend/mock-api.ts"; do
+      if git ls-files --error-unmatch "$preview_file" >/dev/null 2>&1; then
+        git rm -f "$preview_file" >/dev/null 2>&1 || true
+      elif [[ -f "$preview_file" ]]; then
+        rm -f "$preview_file"
+      fi
+    done
+    for env_file in "core/backend/.env" "agents/code-triage/.env"; do
+      if git ls-files --error-unmatch "$env_file" >/dev/null 2>&1; then
+        git rm --cached "$env_file" >/dev/null 2>&1 || true
+      fi
+    done
+    if grep -q "mock-api" "core/frontend/vite.config.ts" 2>/dev/null; then
+      if git rev-parse --verify origin/main >/dev/null 2>&1; then
+        git checkout origin/main -- core/frontend/vite.config.ts && info "Restored core/frontend/vite.config.ts from origin/main"
+      else
+        info "Please restore core/frontend/vite.config.ts from upstream main (still references mock-api)."
+      fi
+    fi
+  fi
+
   STRAY_FILES=()
   for candidate in "metadata.json" "core/frontend/mock-api.ts" "core/backend/.env" "agents/code-triage/.env"; do
-    if git ls-files --error-unmatch "$candidate" >/dev/null 2>&1 || \
-       git status --porcelain -- "$candidate" 2>/dev/null | grep -q .; then
+    if git ls-files --error-unmatch "$candidate" >/dev/null 2>&1; then
+      STRAY_FILES+=("$candidate")
+    elif [[ "$candidate" != *.env ]] && git status --porcelain -- "$candidate" 2>/dev/null | grep -q .; then
       STRAY_FILES+=("$candidate")
     fi
   done
 
   if [[ ${#STRAY_FILES[@]} -gt 0 ]]; then
-    fail "Found files that should NOT be committed in a CloudMax PR: ${STRAY_FILES[*]}"
+    fail "Found files that should NOT be committed in a CloudMax PR: ${STRAY_FILES[*]} (run with --fix to clean)"
   else
-    pass "No stray preview or .env files detected in git status"
+    pass "No stray preview or tracked .env files detected in git"
+  fi
+
+  if grep -q "mock-api" "core/frontend/vite.config.ts" 2>/dev/null; then
+    fail "core/frontend/vite.config.ts still references mock-api (run with --fix to restore from origin/main)"
+  else
+    pass "core/frontend/vite.config.ts is clean of preview mock-api"
   fi
 
   # Quick secret pattern check on uncommitted/branch diff
@@ -153,6 +191,14 @@ if [[ "$RUN_BACKEND" -eq 1 ]]; then
   PYTHON_BIN=""
   PYTEST_BIN=""
   RUFF_BIN=""
+
+  if [[ "$AUTO_FIX" -eq 1 && ! -x "${REPO_ROOT}/core/backend/.venv/bin/pytest" ]]; then
+    SYS_PY="$(command -v python3 || command -v python || true)"
+    if [[ -n "$SYS_PY" ]]; then
+      info "[--fix] Creating core/backend/.venv and installing backend requirements + ruff..."
+      (cd "${REPO_ROOT}/core/backend" && "$SYS_PY" -m venv .venv && .venv/bin/pip install -r py_requirements.txt ruff==0.17.6) || true
+    fi
+  fi
 
   if [[ -x "${REPO_ROOT}/core/backend/.venv/bin/python" ]]; then
     PYTHON_BIN="${REPO_ROOT}/core/backend/.venv/bin/python"
@@ -216,7 +262,7 @@ if [[ "$RUN_BACKEND" -eq 1 ]]; then
       fi
     fi
   else
-    skip "ruff not installed (optional: pip install ruff==0.17.6)"
+    skip "ruff not installed (run with --fix or: pip install ruff==0.17.6)"
   fi
 
   # 2c. Pytest unit tests (no Docker required)
@@ -251,7 +297,7 @@ if [[ "$RUN_BACKEND" -eq 1 ]]; then
       skip "Docker is not running — skipped testcontainers API tests (start Docker Desktop to run them)"
     fi
   else
-    skip "pytest not installed (run: cd core/backend && python -m venv .venv && source .venv/bin/activate && pip install -r py_requirements.txt)"
+    skip "pytest not installed (run with --fix, or: cd core/backend && python3 -m venv .venv && source .venv/bin/activate && pip install -r py_requirements.txt)"
   fi
 
   # 2e. Optional Docker image build
@@ -276,6 +322,15 @@ if [[ "$RUN_FRONTEND" -eq 1 ]]; then
   section "3. Frontend Checks (core/frontend)"
 
   if command -v npm >/dev/null 2>&1; then
+    if [[ ! -x "${REPO_ROOT}/core/frontend/node_modules/.bin/vite" && ! -x "${REPO_ROOT}/node_modules/.bin/vite" ]]; then
+      if [[ "$AUTO_FIX" -eq 1 ]]; then
+        info "[--fix] Installing frontend dependencies (npm install)..."
+        (cd "${REPO_ROOT}/core/frontend" && npm install) || true
+      else
+        info "Frontend node_modules missing — run './scripts/pre_pr_check.sh --fix' or 'cd core/frontend && npm install'."
+      fi
+    fi
+
     info "Running frontend unit tests (Vitest)..."
     if (cd "${REPO_ROOT}/core/frontend" && npm test); then
       pass "Frontend unit tests (npm test)"
