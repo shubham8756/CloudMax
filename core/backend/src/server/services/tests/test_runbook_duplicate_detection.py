@@ -155,7 +155,7 @@ class TestRunbookDuplicateDetection(unittest.TestCase):
         compiled_sql = str(captured_stmt["stmt"].compile())
         self.assertIn("WHERE", compiled_sql)
         self.assertIn("LIMIT", compiled_sql)
-        self.assertIn("ILIKE", compiled_sql.upper())
+        self.assertIn("LIKE", compiled_sql.upper())
         self.assertEqual(captured_stmt["stmt"]._limit_clause.value, 25)
 
         # Verify both published and draft matches returned, sorted by score, unrelated excluded

@@ -8,6 +8,7 @@ from datetime import datetime as dt, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -610,7 +611,7 @@ async def create_draft_runbook_endpoint(
         request: CreateRunbookDraftRequest,
         current_user: str = Depends(get_current_user),
         session: AsyncSession = Depends(get_db_session),
-) -> RunbookDraftListItem:
+):
     """Create a new draft runbook after running a fast zero-LLM duplicate check."""
     clean_title = request.title.strip()
     clean_content = request.content.strip()
@@ -624,16 +625,18 @@ async def create_draft_runbook_endpoint(
         use_semantic=False,
     )
     if matches and not request.force_create:
-        raise HTTPException(
+        return JSONResponse(
             status_code=409,
-            detail={
-                "message": f"Similar runbook '{matches[0].name}' already exists. Update it instead or set force_create=true.",
-                "duplicate_check": DuplicateCheckResponse(
-                    has_duplicates=True,
-                    threshold=0.35,
-                    matches=matches,
-                    suggestion=f"Update '{matches[0].name}' instead of creating a new runbook.",
-                ).model_dump(mode="json"),
+            content={
+                "detail": {
+                    "message": f"Similar runbook '{matches[0].name}' already exists. Update it instead or set force_create=true.",
+                    "duplicate_check": DuplicateCheckResponse(
+                        has_duplicates=True,
+                        threshold=0.35,
+                        matches=matches,
+                        suggestion=f"Update '{matches[0].name}' instead of creating a new runbook.",
+                    ).model_dump(mode="json"),
+                }
             },
         )
 
