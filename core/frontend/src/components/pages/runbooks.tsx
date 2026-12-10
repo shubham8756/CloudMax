@@ -110,6 +110,7 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
     refetch: refetchDrafts
   } = useRunbookDrafts();
   const [approvingDraftId, setApprovingDraftId] = useState<string | null>(null);
+  const [discardingDraftId, setDiscardingDraftId] = useState<string | null>(null);
 
   // Use React Query hook to fetch runbooks with search
   const {
@@ -245,6 +246,19 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
       toast.error(`Failed to delete runbook "${runbook.title}". Please try again.`);
     } finally {
       setDeletingRunbookId(null);
+    }
+  };
+
+  const handleDiscardDraft = async (draft: RunbookDraft) => {
+    setDiscardingDraftId(draft.id);
+    try {
+      await deleteRunbookMutation.mutateAsync(draft.id);
+      toast.success(`Draft "${draft.name}" discarded`);
+    } catch (error) {
+      console.error('Failed to discard runbook draft:', error);
+      toast.error(`Failed to discard draft "${draft.name}". Please try again.`);
+    } finally {
+      setDiscardingDraftId(null);
     }
   };
 
@@ -515,9 +529,43 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
                     <pre className="mt-3 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-muted p-4 text-sm">
                       {draft.content}
                     </pre>
-                    <div className="mt-3 flex justify-end gap-2">
+                    <div className="mt-3 flex flex-wrap justify-end gap-2">
+                      <AlertDialog>
+                        <AlertDialogTrigger asChild>
+                          <Button
+                            variant="outline"
+                            className="gap-2 text-destructive border-destructive/30 hover:bg-destructive/10 hover:text-destructive"
+                            disabled={discardingDraftId === draft.id || approvingDraftId === draft.id}
+                          >
+                            {discardingDraftId === draft.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-4 w-4" />
+                            )}
+                            Discard draft
+                          </Button>
+                        </AlertDialogTrigger>
+                        <AlertDialogContent>
+                          <AlertDialogHeader>
+                            <AlertDialogTitle>Discard Draft Runbook</AlertDialogTitle>
+                            <AlertDialogDescription>
+                              Are you sure you want to cancel and discard "{draft.name}"? This action cannot be undone.
+                            </AlertDialogDescription>
+                          </AlertDialogHeader>
+                          <AlertDialogFooter>
+                            <AlertDialogCancel>Keep Draft</AlertDialogCancel>
+                            <AlertDialogAction
+                              onClick={() => handleDiscardDraft(draft)}
+                              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                            >
+                              Discard Draft
+                            </AlertDialogAction>
+                          </AlertDialogFooter>
+                        </AlertDialogContent>
+                      </AlertDialog>
                       <Button
                         variant="outline"
+                        disabled={discardingDraftId === draft.id}
                         onClick={() => onViewRunbook({
                           id: draft.id,
                           title: draft.name,
@@ -531,7 +579,7 @@ export function Runbooks({ onViewRunbook }: RunbooksProps) {
                       </Button>
                       <Button
                         className="gap-2"
-                        disabled={approvingDraftId === draft.id}
+                        disabled={approvingDraftId === draft.id || discardingDraftId === draft.id}
                         onClick={() => handleApproveDraft(draft)}
                       >
                         {approvingDraftId === draft.id ? (

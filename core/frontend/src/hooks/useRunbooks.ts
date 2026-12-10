@@ -195,8 +195,9 @@ export const useDeleteRunbook = () => {
   return useMutation({
     mutationFn: deleteRunbook,
     onSuccess: () => {
-      // Invalidate and refetch runbooks list
+      // Invalidate and refetch runbooks and pending drafts lists
       queryClient.invalidateQueries({ queryKey: ['runbooks'] });
+      queryClient.invalidateQueries({ queryKey: ['runbook-drafts'] });
     },
     onError: (error) => {
       console.error('Delete runbook mutation failed:', error);
